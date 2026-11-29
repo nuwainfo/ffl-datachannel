@@ -72,6 +72,7 @@ if [[ ! -f "$ROOT/third_party/libdatachannel/CMakeLists.txt" ]]; then
 fi
 apply_dependency_patch "$ROOT/patches/libdatachannel_partial_send.patch"
 apply_dependency_patch "$ROOT/patches/libdatachannel_gnutls_dtls_diagnostics.patch"
+apply_dependency_patch "$ROOT/patches/libdatachannel_worker_stack.patch"
 
 # Homebrew's Python enforces PEP 668 (externally-managed-environment) and
 # refuses a direct `pip install`. Use an isolated build-tools venv instead

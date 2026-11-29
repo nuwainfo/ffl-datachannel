@@ -173,6 +173,7 @@ if (-not (Test-Path $libDataChannelCMake)) {
 
 Apply-DependencyPatch (Join-Path $root "third_party\libdatachannel") $libDataChannelPatch
 Apply-DependencyPatch (Join-Path $root "third_party\libdatachannel") $libDataChannelDiagnosticsPatch
+Apply-DependencyPatch (Join-Path $root "third_party\libdatachannel") (Join-Path $root "patches\libdatachannel_worker_stack.patch")
 
 Write-Host "=== 2/5 Install wheel build requirements ==="
 & python -c "import build, scikit_build_core"

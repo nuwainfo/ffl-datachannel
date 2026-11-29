@@ -1,0 +1,131 @@
+--- a/src/impl/threadpool.hpp
++++ b/src/impl/threadpool.hpp
+@@ -24,6 +24,12 @@
+ #include <stdexcept>
+ #include <thread>
+ #include <vector>
++
++#ifdef _WIN32
++#include <cstdint>
++#else
++#include <pthread.h>
++#endif
+ 
+ namespace rtc::impl {
+ 
+@@ -65,7 +71,11 @@
+ 
+ 	std::function<void()> dequeue(); // returns null function if joining
+ 
+-	std::vector<std::thread> mWorkers;
++#ifdef _WIN32
++	std::vector<uintptr_t> mWorkers;
++#else
++	std::vector<pthread_t> mWorkers;
++#endif
+ 	std::atomic<int> mBusyWorkers = 0;
+ 	std::atomic<bool> mJoining = false;
+ 
+--- a/src/impl/threadpool.cpp
++++ b/src/impl/threadpool.cpp
+@@ -9,7 +9,32 @@
+ #include "threadpool.hpp"
+ #include "utils.hpp"
+ 
++#include <cerrno>
++#include <system_error>
++
++#ifdef _WIN32
++#include <process.h>
++#include <windows.h>
++#endif
++
+ namespace rtc::impl {
++
++namespace {
++constexpr size_t WorkerStackSize = 1024 * 1024;
++
++#ifdef _WIN32
++unsigned __stdcall runWorker(void *pool) {
++#else
++void *runWorker(void *pool) {
++#endif
++	static_cast<ThreadPool *>(pool)->run();
++#ifdef _WIN32
++	return 0;
++#else
++	return nullptr;
++#endif
++}
++} // namespace
+ 
+ ThreadPool &ThreadPool::Instance() {
+ 	static ThreadPool *instance = new ThreadPool;
+@@ -27,8 +52,43 @@
+ 
+ void ThreadPool::spawn(int count) {
+ 	std::unique_lock lock(mWorkersMutex);
+-	while (count-- > 0)
+-		mWorkers.emplace_back(std::bind(&ThreadPool::run, this));
++	if (count <= 0)
++		return;
++
++	mWorkers.reserve(mWorkers.size() + count);
++#ifdef _WIN32
++	while (count-- > 0) {
++		uintptr_t worker = _beginthreadex(nullptr, WorkerStackSize, runWorker, this, 0, nullptr);
++		if (!worker)
++			throw std::system_error(errno, std::generic_category(), "_beginthreadex");
++		mWorkers.push_back(worker);
++	}
++#else
++	pthread_attr_t attr;
++	int error = pthread_attr_init(&attr);
++	if (error)
++		throw std::system_error(error, std::generic_category(), "pthread_attr_init");
++
++	size_t defaultStackSize = 0;
++	error = pthread_attr_getstacksize(&attr, &defaultStackSize);
++	if (!error && defaultStackSize < WorkerStackSize)
++		error = pthread_attr_setstacksize(&attr, WorkerStackSize);
++	if (error) {
++		pthread_attr_destroy(&attr);
++		throw std::system_error(error, std::generic_category(), "pthread stack size");
++	}
++
++	while (count-- > 0) {
++		pthread_t worker;
++		error = pthread_create(&worker, &attr, runWorker, this);
++		if (error) {
++			pthread_attr_destroy(&attr);
++			throw std::system_error(error, std::generic_category(), "pthread_create");
++		}
++		mWorkers.push_back(worker);
++	}
++	pthread_attr_destroy(&attr);
++#endif
+ }
+ 
+ void ThreadPool::join() {
+@@ -40,8 +100,19 @@
+ 	}
+ 
+ 	std::unique_lock lock(mWorkersMutex);
+-	for (auto &w : mWorkers)
+-		w.join();
++	for (auto &worker : mWorkers) {
++#ifdef _WIN32
++		HANDLE handle = reinterpret_cast<HANDLE>(worker);
++		if (WaitForSingleObject(handle, INFINITE) != WAIT_OBJECT_0)
++			throw std::system_error(GetLastError(), std::system_category(), "WaitForSingleObject");
++		if (!CloseHandle(handle))
++			throw std::system_error(GetLastError(), std::system_category(), "CloseHandle");
++#else
++		int error = pthread_join(worker, nullptr);
++		if (error)
++			throw std::system_error(error, std::generic_category(), "pthread_join");
++#endif
++	}
+ 
+ 	mWorkers.clear();
+ 

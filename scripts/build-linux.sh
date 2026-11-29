@@ -86,6 +86,7 @@ if [[ ! -f "$ROOT/third_party/libdatachannel/CMakeLists.txt" ]]; then
 fi
 apply_dependency_patch "$ROOT/patches/libdatachannel_partial_send.patch"
 apply_dependency_patch "$ROOT/patches/libdatachannel_gnutls_dtls_diagnostics.patch"
+apply_dependency_patch "$ROOT/patches/libdatachannel_worker_stack.patch"
 
 if ! "$PYTHON" -c 'import build, scikit_build_core' >/dev/null 2>&1; then
     "$PYTHON" -m pip install --disable-pip-version-check build scikit-build-core

@@ -25,7 +25,7 @@ from pathlib import Path
 
 
 class Bootstrapper:
-    LIBDATACHANNEL_TAG = "v0.24.5"
+    LIBDATACHANNEL_TAG = "v0.24.8"
 
     # vcpkg commit immediately before it upgraded Nettle to 4.0 and delisted
     # shiftmedia-libgnutls. The checked-in overlay requires Nettle 3.10.

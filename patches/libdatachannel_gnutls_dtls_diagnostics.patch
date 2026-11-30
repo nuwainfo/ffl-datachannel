@@ -1,5 +1,3 @@
-diff --git a/src/impl/dtlstransport.cpp b/src/impl/dtlstransport.cpp
-index 689eb06..a23d4c5 100644
 --- a/src/impl/dtlstransport.cpp
 +++ b/src/impl/dtlstransport.cpp
 @@ -14,6 +14,7 @@
@@ -10,7 +8,7 @@ index 689eb06..a23d4c5 100644
  #include <cstring>
  #include <exception>
  
-@@ -55,7 +56,7 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
+@@ -55,7 +56,7 @@
                               verifier_callback verifierCallback, state_callback stateChangeCallback)
      : Transport(lower, std::move(stateChangeCallback)), mMtu(mtu), mCertificate(certificate),
        mFingerprintAlgorithm(fingerprintAlgorithm), mVerifierCallback(std::move(verifierCallback)),
@@ -19,7 +17,7 @@ index 689eb06..a23d4c5 100644
        mIncomingQueue(RECV_QUEUE_LIMIT, message_size_func) {
  
  	PLOG_DEBUG << "Initializing DTLS transport (GnuTLS)";
-@@ -95,6 +96,10 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
+@@ -97,6 +98,10 @@
  		gnutls_transport_set_ptr(mSession, this);
  		gnutls_transport_set_push_function(mSession, WriteCallback);
  		gnutls_transport_set_pull_function(mSession, ReadCallback);
@@ -30,7 +28,7 @@ index 689eb06..a23d4c5 100644
  		gnutls_transport_set_pull_timeout_function(mSession, TimeoutCallback);
  
  	} catch (...) {
-@@ -139,10 +144,14 @@ bool DtlsTransport::send(message_ptr message) {
+@@ -143,10 +148,14 @@
  
  	PLOG_VERBOSE << "Send size=" << message->size();
  
@@ -47,29 +45,28 @@ index 689eb06..a23d4c5 100644
  		ret = gnutls_record_send(mSession, message->data(), message->size());
  	} while (ret == GNUTLS_E_INTERRUPTED || ret == GNUTLS_E_AGAIN);
  
-@@ -166,14 +175,17 @@ void DtlsTransport::incoming(message_ptr message) {
- 	enqueueRecv();
+@@ -173,12 +182,15 @@
+ 	}
  }
  
--bool DtlsTransport::outgoing(message_ptr message) {
 +TransportSendResult DtlsTransport::outgoingWithResult(message_ptr message) {
- 	message->dscp = mCurrentDscp;
++	message->dscp = mCurrentDscp;
++	auto result = mIceTransport->sendWithResult(std::move(message));
++	mOutgoingResult = result == TransportSendResult::Success;
++	return result;
++}
++
+ bool DtlsTransport::outgoing(message_ptr message) {
+-	message->dscp = mCurrentDscp;
 -
 -	bool result = Transport::outgoing(std::move(message));
 -	mOutgoingResult = result;
-+	auto result = mIceTransport->sendWithResult(std::move(message));
-+	mOutgoingResult = result == TransportSendResult::Success;
- 	return result;
+-	return result;
++	return outgoingWithResult(std::move(message)) == TransportSendResult::Success;
  }
  
-+bool DtlsTransport::outgoing(message_ptr message) {
-+	return outgoingWithResult(std::move(message)) == TransportSendResult::Success;
-+}
-+
  bool DtlsTransport::demuxMessage(message_ptr) {
- 	// Dummy
- 	return false;
-@@ -220,7 +232,14 @@ void DtlsTransport::doRecv() {
+@@ -227,7 +239,14 @@
  			// See https://www.rfc-editor.org/rfc/rfc8261.html#section-5
  			gnutls_dtls_set_mtu(mSession, bufferSize + 1);
  
@@ -85,10 +82,12 @@ index 689eb06..a23d4c5 100644
  			changeState(State::Connected);
  			postHandshake();
  		}
-@@ -233,6 +252,16 @@ void DtlsTransport::doRecv() {
- 					return;
- 				}
+@@ -238,6 +257,16 @@
  
+ 				if (ret == GNUTLS_E_AGAIN) {
+ 					return;
++				}
++
 +				// Any other non-EAGAIN return is exceptional (retransmit, rehandshake
 +				// rejection, remote close, or a fatal error handled below). Log its code
 +				// and symbolic name for diagnosing connectivity issues; this branch is not
@@ -97,16 +96,16 @@ index 689eb06..a23d4c5 100644
 +					PLOG_DEBUG << "DTLS record recv: code=" << ret << " ("
 +					           << gnutls_strerror_name(static_cast<int>(ret)) << ") "
 +					           << gnutls_strerror(static_cast<int>(ret));
-+				}
-+
+ 				}
+ 
  				// RFC 8827: Implementations MUST NOT implement DTLS renegotiation and MUST reject
- 				// it with a "no_renegotiation" alert if offered. See
- 				// https://www.rfc-editor.org/rfc/rfc8827.html#section-6.5
-@@ -316,25 +345,38 @@ ssize_t DtlsTransport::WriteCallback(gnutls_transport_ptr_t ptr, const void *dat
+@@ -323,17 +352,30 @@
  	try {
  		if (len > 0) {
  			auto b = reinterpret_cast<const byte *>(data);
 -			t->outgoing(make_message(b, b + len));
+-		}
+-		gnutls_transport_set_errno(t->mSession, 0);
 +			switch (t->outgoingWithResult(make_message(b, b + len))) {
 +			case TransportSendResult::Success:
 +				break;
@@ -120,8 +119,7 @@ index 689eb06..a23d4c5 100644
 +				errno = EIO;
 +				return -1;
 +			}
- 		}
--		gnutls_transport_set_errno(t->mSession, 0);
++		}
  		return ssize_t(len);
  
  	} catch (const std::exception &e) {
@@ -132,12 +130,12 @@ index 689eb06..a23d4c5 100644
  		return -1;
  	}
  }
- 
-+int DtlsTransport::ErrnoCallback(gnutls_transport_ptr_t /* ptr */) { return errno; }
 +
++int DtlsTransport::ErrnoCallback(gnutls_transport_ptr_t /* ptr */) { return errno; }
+ 
  ssize_t DtlsTransport::ReadCallback(gnutls_transport_ptr_t ptr, void *data, size_t maxlen) {
  	DtlsTransport *t = static_cast<DtlsTransport *>(ptr);
- 	try {
+@@ -341,7 +383,7 @@
  		while (t->mIncomingQueue.running()) {
  			auto next = t->mIncomingQueue.pop();
  			if (!next) {
@@ -146,7 +144,7 @@ index 689eb06..a23d4c5 100644
  				return -1;
  			}
  
-@@ -344,17 +386,15 @@ ssize_t DtlsTransport::ReadCallback(gnutls_transport_ptr_t ptr, void *data, size
+@@ -351,17 +393,15 @@
  
  			ssize_t len = std::min(maxlen, message->size());
  			std::memcpy(data, message->data(), len);
@@ -166,7 +164,7 @@ index 689eb06..a23d4c5 100644
  		return -1;
  	}
  }
-@@ -383,7 +423,7 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
+@@ -390,7 +430,7 @@
                               verifier_callback verifierCallback, state_callback stateChangeCallback)
      : Transport(lower, std::move(stateChangeCallback)), mMtu(mtu), mCertificate(certificate),
        mFingerprintAlgorithm(fingerprintAlgorithm), mVerifierCallback(std::move(verifierCallback)),
@@ -175,7 +173,7 @@ index 689eb06..a23d4c5 100644
        mIncomingQueue(RECV_QUEUE_LIMIT, message_size_func) {
  
  	PLOG_DEBUG << "Initializing DTLS transport (MbedTLS)";
-@@ -733,7 +773,7 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
+@@ -753,7 +793,7 @@
                               verifier_callback verifierCallback, state_callback stateChangeCallback)
      : Transport(lower, std::move(stateChangeCallback)), mMtu(mtu), mCertificate(certificate),
        mFingerprintAlgorithm(fingerprintAlgorithm), mVerifierCallback(std::move(verifierCallback)),
@@ -184,11 +182,9 @@ index 689eb06..a23d4c5 100644
        mIncomingQueue(RECV_QUEUE_LIMIT, message_size_func) {
  
  	PLOG_DEBUG << "Initializing DTLS transport (OpenSSL)";
-diff --git a/src/impl/dtlstransport.hpp b/src/impl/dtlstransport.hpp
-index 10ef502..f79b5ca 100644
 --- a/src/impl/dtlstransport.hpp
 +++ b/src/impl/dtlstransport.hpp
-@@ -45,6 +45,7 @@ public:
+@@ -45,6 +45,7 @@
  protected:
  	virtual void incoming(message_ptr message) override;
  	virtual bool outgoing(message_ptr message) override;
@@ -196,7 +192,7 @@ index 10ef502..f79b5ca 100644
  	virtual bool demuxMessage(message_ptr message);
  	virtual void postHandshake();
  
-@@ -56,6 +57,7 @@ protected:
+@@ -56,6 +57,7 @@
  	CertificateFingerprint::Algorithm mFingerprintAlgorithm;
  	const verifier_callback mVerifierCallback;
  	const bool mIsClient;
@@ -204,7 +200,7 @@ index 10ef502..f79b5ca 100644
  
  	Queue<message_ptr> mIncomingQueue;
  	std::atomic<int> mPendingRecvCount = 0;
-@@ -69,6 +71,7 @@ protected:
+@@ -69,6 +71,7 @@
  
  	static int CertificateCallback(gnutls_session_t session);
  	static ssize_t WriteCallback(gnutls_transport_ptr_t ptr, const void *data, size_t len);
@@ -212,11 +208,9 @@ index 10ef502..f79b5ca 100644
  	static ssize_t ReadCallback(gnutls_transport_ptr_t ptr, void *data, size_t maxlen);
  	static int TimeoutCallback(gnutls_transport_ptr_t ptr, unsigned int ms);
  
-diff --git a/src/impl/icetransport.cpp b/src/impl/icetransport.cpp
-index 5d77dfb..4264eb3 100644
 --- a/src/impl/icetransport.cpp
 +++ b/src/impl/icetransport.cpp
-@@ -285,19 +285,38 @@ bool IceTransport::getSelectedCandidatePair(Candidate *local, Candidate *remote)
+@@ -285,19 +285,38 @@
  }
  
  bool IceTransport::send(message_ptr message) {
@@ -231,10 +225,12 @@ index 5d77dfb..4264eb3 100644
  
  	PLOG_VERBOSE << "Send size=" << message->size();
 -	return outgoing(message);
-+	return outgoingWithResult(std::move(message));
- }
- 
+-}
+-
 -bool IceTransport::outgoing(message_ptr message) {
++	return outgoingWithResult(std::move(message));
++}
++
 +TransportSendResult IceTransport::outgoingWithResult(message_ptr message) {
  	// Explicit Congestion Notification takes the least-significant 2 bits of the DS field
  	int ds = int(message->dscp << 2);
@@ -260,7 +256,7 @@ index 5d77dfb..4264eb3 100644
  }
  
  void IceTransport::changeGatheringState(GatheringState state) {
-@@ -799,12 +818,16 @@ optional<string> IceTransport::getRemoteAddress() const {
+@@ -803,12 +822,16 @@
  }
  
  bool IceTransport::send(message_ptr message) {
@@ -279,11 +275,9 @@ index 5d77dfb..4264eb3 100644
  }
  
  bool IceTransport::outgoing(message_ptr message) {
-diff --git a/src/impl/icetransport.hpp b/src/impl/icetransport.hpp
-index 5d74aab..54b61ce 100644
 --- a/src/impl/icetransport.hpp
 +++ b/src/impl/icetransport.hpp
-@@ -57,10 +57,12 @@ public:
+@@ -57,10 +57,12 @@
  	optional<string> getRemoteAddress() const;
  
  	bool send(message_ptr message) override; // false if dropped
@@ -296,18 +290,16 @@ index 5d74aab..54b61ce 100644
  	bool outgoing(message_ptr message) override;
  
  	void changeGatheringState(GatheringState state);
-diff --git a/src/impl/transport.hpp b/src/impl/transport.hpp
-index c0f8861..c856731 100644
 --- a/src/impl/transport.hpp
 +++ b/src/impl/transport.hpp
-@@ -22,6 +22,10 @@
+@@ -21,6 +21,10 @@
+ #include <vector>
  
  namespace rtc::impl {
- 
++
 +// A lower transport may reject a datagram temporarily, reject it for its
 +// size, or fail permanently. DTLS callbacks need that distinction.
 +enum class TransportSendResult { Success, Again, TooLarge, Failed };
-+
+ 
  class Transport {
  public:
- 	enum class State { Disconnected, Connecting, Connected, Completed, Failed };

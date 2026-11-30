@@ -1,3 +1,5 @@
+diff --git a/src/impl/dtlstransport.cpp b/src/impl/dtlstransport.cpp
+index 04a2c7f..5d551b0 100644
 --- a/src/impl/dtlstransport.cpp
 +++ b/src/impl/dtlstransport.cpp
 @@ -14,6 +14,7 @@
@@ -8,16 +10,16 @@
  #include <cstring>
  #include <exception>
  
-@@ -55,7 +56,7 @@
+@@ -55,7 +56,7 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
                               verifier_callback verifierCallback, state_callback stateChangeCallback)
-     : Transport(lower, std::move(stateChangeCallback)), mMtu(mtu), mCertificate(certificate),
+     : Transport(lower, std::move(stateChangeCallback)), mMtu(mtu), mCertificate(std::move(certificate)),
        mFingerprintAlgorithm(fingerprintAlgorithm), mVerifierCallback(std::move(verifierCallback)),
 -      mIsClient(lower->role() == Description::Role::Active),
 +      mIsClient(lower->role() == Description::Role::Active), mIceTransport(std::move(lower)),
        mIncomingQueue(RECV_QUEUE_LIMIT, message_size_func) {
  
  	PLOG_DEBUG << "Initializing DTLS transport (GnuTLS)";
-@@ -97,6 +98,10 @@
+@@ -97,6 +98,10 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
  		gnutls_transport_set_ptr(mSession, this);
  		gnutls_transport_set_push_function(mSession, WriteCallback);
  		gnutls_transport_set_pull_function(mSession, ReadCallback);
@@ -28,7 +30,7 @@
  		gnutls_transport_set_pull_timeout_function(mSession, TimeoutCallback);
  
  	} catch (...) {
-@@ -143,10 +148,14 @@
+@@ -143,10 +148,14 @@ bool DtlsTransport::send(message_ptr message) {
  
  	PLOG_VERBOSE << "Send size=" << message->size();
  
@@ -45,28 +47,29 @@
  		ret = gnutls_record_send(mSession, message->data(), message->size());
  	} while (ret == GNUTLS_E_INTERRUPTED || ret == GNUTLS_E_AGAIN);
  
-@@ -173,12 +182,15 @@
+@@ -173,14 +182,17 @@ void DtlsTransport::incoming(message_ptr message) {
  	}
  }
  
+-bool DtlsTransport::outgoing(message_ptr message) {
 +TransportSendResult DtlsTransport::outgoingWithResult(message_ptr message) {
-+	message->dscp = mCurrentDscp;
-+	auto result = mIceTransport->sendWithResult(std::move(message));
-+	mOutgoingResult = result == TransportSendResult::Success;
-+	return result;
-+}
-+
- bool DtlsTransport::outgoing(message_ptr message) {
--	message->dscp = mCurrentDscp;
+ 	message->dscp = mCurrentDscp;
 -
 -	bool result = Transport::outgoing(std::move(message));
 -	mOutgoingResult = result;
--	return result;
-+	return outgoingWithResult(std::move(message)) == TransportSendResult::Success;
++	auto result = mIceTransport->sendWithResult(std::move(message));
++	mOutgoingResult = result == TransportSendResult::Success;
+ 	return result;
  }
  
++bool DtlsTransport::outgoing(message_ptr message) {
++	return outgoingWithResult(std::move(message)) == TransportSendResult::Success;
++}
++
  bool DtlsTransport::demuxMessage(message_ptr) {
-@@ -227,7 +239,14 @@
+ 	// Dummy
+ 	return false;
+@@ -227,7 +239,14 @@ void DtlsTransport::doRecv() {
  			// See https://www.rfc-editor.org/rfc/rfc8261.html#section-5
  			gnutls_dtls_set_mtu(mSession, bufferSize + 1);
  
@@ -82,12 +85,10 @@
  			changeState(State::Connected);
  			postHandshake();
  		}
-@@ -238,6 +257,16 @@
- 
- 				if (ret == GNUTLS_E_AGAIN) {
+@@ -240,6 +259,16 @@ void DtlsTransport::doRecv() {
  					return;
-+				}
-+
+ 				}
+ 
 +				// Any other non-EAGAIN return is exceptional (retransmit, rehandshake
 +				// rejection, remote close, or a fatal error handled below). Log its code
 +				// and symbolic name for diagnosing connectivity issues; this branch is not
@@ -96,16 +97,16 @@
 +					PLOG_DEBUG << "DTLS record recv: code=" << ret << " ("
 +					           << gnutls_strerror_name(static_cast<int>(ret)) << ") "
 +					           << gnutls_strerror(static_cast<int>(ret));
- 				}
- 
++				}
++
  				// RFC 8827: Implementations MUST NOT implement DTLS renegotiation and MUST reject
-@@ -323,17 +352,30 @@
+ 				// it with a "no_renegotiation" alert if offered. See
+ 				// https://www.rfc-editor.org/rfc/rfc8827.html#section-6.5
+@@ -323,25 +352,38 @@ ssize_t DtlsTransport::WriteCallback(gnutls_transport_ptr_t ptr, const void *dat
  	try {
  		if (len > 0) {
  			auto b = reinterpret_cast<const byte *>(data);
 -			t->outgoing(make_message(b, b + len));
--		}
--		gnutls_transport_set_errno(t->mSession, 0);
 +			switch (t->outgoingWithResult(make_message(b, b + len))) {
 +			case TransportSendResult::Success:
 +				break;
@@ -119,7 +120,8 @@
 +				errno = EIO;
 +				return -1;
 +			}
-+		}
+ 		}
+-		gnutls_transport_set_errno(t->mSession, 0);
  		return ssize_t(len);
  
  	} catch (const std::exception &e) {
@@ -130,12 +132,12 @@
  		return -1;
  	}
  }
-+
-+int DtlsTransport::ErrnoCallback(gnutls_transport_ptr_t /* ptr */) { return errno; }
  
++int DtlsTransport::ErrnoCallback(gnutls_transport_ptr_t /* ptr */) { return errno; }
++
  ssize_t DtlsTransport::ReadCallback(gnutls_transport_ptr_t ptr, void *data, size_t maxlen) {
  	DtlsTransport *t = static_cast<DtlsTransport *>(ptr);
-@@ -341,7 +383,7 @@
+ 	try {
  		while (t->mIncomingQueue.running()) {
  			auto next = t->mIncomingQueue.pop();
  			if (!next) {
@@ -144,7 +146,7 @@
  				return -1;
  			}
  
-@@ -351,17 +393,15 @@
+@@ -351,17 +393,15 @@ ssize_t DtlsTransport::ReadCallback(gnutls_transport_ptr_t ptr, void *data, size
  
  			ssize_t len = std::min(maxlen, message->size());
  			std::memcpy(data, message->data(), len);
@@ -164,27 +166,29 @@
  		return -1;
  	}
  }
-@@ -390,7 +430,7 @@
+@@ -390,7 +430,7 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
                               verifier_callback verifierCallback, state_callback stateChangeCallback)
-     : Transport(lower, std::move(stateChangeCallback)), mMtu(mtu), mCertificate(certificate),
+     : Transport(lower, std::move(stateChangeCallback)), mMtu(mtu), mCertificate(std::move(certificate)),
        mFingerprintAlgorithm(fingerprintAlgorithm), mVerifierCallback(std::move(verifierCallback)),
 -      mIsClient(lower->role() == Description::Role::Active),
 +      mIsClient(lower->role() == Description::Role::Active), mIceTransport(std::move(lower)),
        mIncomingQueue(RECV_QUEUE_LIMIT, message_size_func) {
  
  	PLOG_DEBUG << "Initializing DTLS transport (MbedTLS)";
-@@ -753,7 +793,7 @@
+@@ -746,7 +786,7 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
                               verifier_callback verifierCallback, state_callback stateChangeCallback)
-     : Transport(lower, std::move(stateChangeCallback)), mMtu(mtu), mCertificate(certificate),
+     : Transport(lower, std::move(stateChangeCallback)), mMtu(mtu), mCertificate(std::move(certificate)),
        mFingerprintAlgorithm(fingerprintAlgorithm), mVerifierCallback(std::move(verifierCallback)),
 -      mIsClient(lower->role() == Description::Role::Active),
 +      mIsClient(lower->role() == Description::Role::Active), mIceTransport(std::move(lower)),
        mIncomingQueue(RECV_QUEUE_LIMIT, message_size_func) {
  
  	PLOG_DEBUG << "Initializing DTLS transport (OpenSSL)";
+diff --git a/src/impl/dtlstransport.hpp b/src/impl/dtlstransport.hpp
+index 61b65f0..c1fc4a8 100644
 --- a/src/impl/dtlstransport.hpp
 +++ b/src/impl/dtlstransport.hpp
-@@ -45,6 +45,7 @@
+@@ -45,6 +45,7 @@ public:
  protected:
  	virtual void incoming(message_ptr message) override;
  	virtual bool outgoing(message_ptr message) override;
@@ -192,7 +196,7 @@
  	virtual bool demuxMessage(message_ptr message);
  	virtual void postHandshake();
  
-@@ -56,6 +57,7 @@
+@@ -56,6 +57,7 @@ protected:
  	CertificateFingerprint::Algorithm mFingerprintAlgorithm;
  	const verifier_callback mVerifierCallback;
  	const bool mIsClient;
@@ -200,7 +204,7 @@
  
  	Queue<message_ptr> mIncomingQueue;
  	std::atomic<int> mPendingRecvCount = 0;
-@@ -69,6 +71,7 @@
+@@ -69,6 +71,7 @@ protected:
  
  	static int CertificateCallback(gnutls_session_t session);
  	static ssize_t WriteCallback(gnutls_transport_ptr_t ptr, const void *data, size_t len);
@@ -208,9 +212,11 @@
  	static ssize_t ReadCallback(gnutls_transport_ptr_t ptr, void *data, size_t maxlen);
  	static int TimeoutCallback(gnutls_transport_ptr_t ptr, unsigned int ms);
  
+diff --git a/src/impl/icetransport.cpp b/src/impl/icetransport.cpp
+index 57bc3e4..a0d3f03 100644
 --- a/src/impl/icetransport.cpp
 +++ b/src/impl/icetransport.cpp
-@@ -285,19 +285,38 @@
+@@ -285,19 +285,38 @@ bool IceTransport::getSelectedCandidatePair(Candidate *local, Candidate *remote)
  }
  
  bool IceTransport::send(message_ptr message) {
@@ -224,13 +230,11 @@
 +		return TransportSendResult::Failed;
  
  	PLOG_VERBOSE << "Send size=" << message->size();
--	return outgoing(message);
--}
--
--bool IceTransport::outgoing(message_ptr message) {
+-	return outgoing(std::move(message));
 +	return outgoingWithResult(std::move(message));
-+}
-+
+ }
+ 
+-bool IceTransport::outgoing(message_ptr message) {
 +TransportSendResult IceTransport::outgoingWithResult(message_ptr message) {
  	// Explicit Congestion Notification takes the least-significant 2 bits of the DS field
  	int ds = int(message->dscp << 2);
@@ -256,7 +260,7 @@
  }
  
  void IceTransport::changeGatheringState(GatheringState state) {
-@@ -803,12 +822,16 @@
+@@ -803,12 +822,16 @@ optional<string> IceTransport::getRemoteAddress() const {
  }
  
  bool IceTransport::send(message_ptr message) {
@@ -270,14 +274,16 @@
 +		return TransportSendResult::Failed;
  
  	PLOG_VERBOSE << "Send size=" << message->size();
--	return outgoing(message);
-+	return outgoing(message) ? TransportSendResult::Success : TransportSendResult::Failed;
+-	return outgoing(std::move(message));
++	return outgoing(std::move(message)) ? TransportSendResult::Success : TransportSendResult::Failed;
  }
  
  bool IceTransport::outgoing(message_ptr message) {
+diff --git a/src/impl/icetransport.hpp b/src/impl/icetransport.hpp
+index 4baa4a8..a6fc0a2 100644
 --- a/src/impl/icetransport.hpp
 +++ b/src/impl/icetransport.hpp
-@@ -57,10 +57,12 @@
+@@ -56,10 +56,12 @@ public:
  	optional<string> getRemoteAddress() const;
  
  	bool send(message_ptr message) override; // false if dropped
@@ -290,16 +296,18 @@
  	bool outgoing(message_ptr message) override;
  
  	void changeGatheringState(GatheringState state);
+diff --git a/src/impl/transport.hpp b/src/impl/transport.hpp
+index c0f8861..c856731 100644
 --- a/src/impl/transport.hpp
 +++ b/src/impl/transport.hpp
-@@ -21,6 +21,10 @@
- #include <vector>
+@@ -22,6 +22,10 @@
  
  namespace rtc::impl {
-+
+ 
 +// A lower transport may reject a datagram temporarily, reject it for its
 +// size, or fail permanently. DTLS callbacks need that distinction.
 +enum class TransportSendResult { Success, Again, TooLarge, Failed };
- 
++
  class Transport {
  public:
+ 	enum class State { Disconnected, Connecting, Connected, Completed, Failed };

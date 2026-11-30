@@ -87,7 +87,7 @@ safe to call repeatedly to change the level at runtime.
 
 ## Build native wheels
 
-Pinned dependencies are libdatachannel v0.24.8 and the libdatachannel-pinned
+Pinned dependencies are libdatachannel v0.25.0 and the libdatachannel-pinned
 libjuice, usrsctp, and plog submodules. GnuTLS (3.7.x or newer; ffl-datachannel
 uses no GnuTLS API newer than 3.7) is not vendored: Windows provisions a
 static build via vcpkg (see below), while Linux and macOS expect a system

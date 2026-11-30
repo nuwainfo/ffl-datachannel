@@ -1,5 +1,5 @@
 diff --git a/src/impl/sctptransport.cpp b/src/impl/sctptransport.cpp
-index 552ee94..d4cc539 100644
+index 8b81bac..b8153a6 100644
 --- a/src/impl/sctptransport.cpp
 +++ b/src/impl/sctptransport.cpp
 @@ -218,6 +218,15 @@ SctpTransport::SctpTransport(shared_ptr<Transport> lower, const Configuration &c
@@ -18,7 +18,7 @@ index 552ee94..d4cc539 100644
  	struct sctp_paddrparams spp = {};
  	// Enable SCTP heartbeats
  	spp.spp_flags = SPP_HB_ENABLE;
-@@ -384,12 +393,29 @@ bool SctpTransport::send(message_ptr message) {
+@@ -384,14 +393,28 @@ bool SctpTransport::send(message_ptr message) {
  	if (message->size() > mMaxMessageSize)
  		throw std::invalid_argument("Message is too large");
  
@@ -32,10 +32,11 @@ index 552ee94..d4cc539 100644
 +	if (queueEmpty && trySendMessage(message, directOffset))
  		return true;
  
-+	const uint16_t streamId = to_uint16(message->stream);
+ 	const uint16_t streamId = to_uint16(message->stream);
+-	const ptrdiff_t size = ptrdiff_t(message_size_func(message));
 +	const size_t size = message_size_func(message);
- 	mSendQueue.push(message);
--	updateBufferedAmount(to_uint16(message->stream), ptrdiff_t(message_size_func(message)));
+ 	mSendQueue.push(std::move(message));
+-	updateBufferedAmount(streamId, size);
 +
 +	if (queueEmpty) {
 +		if (directOffset > size)
@@ -43,15 +44,14 @@ index 552ee94..d4cc539 100644
 +		mSendQueueOffset = directOffset;
 +		updateBufferedAmount(streamId, ptrdiff_t(size - directOffset));
 +	} else {
-+		// mSendQueueOffset belongs to the older queue head. This newly queued
-+		// message therefore contributes its full size to bufferedAmount.
++		// mSendQueueOffset belongs to the older queue head.
 +		updateBufferedAmount(streamId, ptrdiff_t(size));
 +	}
 +
  	return false;
  }
  
-@@ -573,11 +599,21 @@ bool SctpTransport::trySendQueue() {
+@@ -575,11 +598,21 @@ bool SctpTransport::trySendQueue() {
  	// Requires mSendMutex to be locked
  	while (auto next = mSendQueue.peek()) {
  		message_ptr message = std::move(*next);
@@ -75,12 +75,12 @@ index 552ee94..d4cc539 100644
  	}
  
  	if (!mSendQueue.running() && !std::exchange(mSendShutdown, true)) {
-@@ -596,11 +632,14 @@ bool SctpTransport::trySendQueue() {
+@@ -598,11 +631,14 @@ bool SctpTransport::trySendQueue() {
  	return true;
  }
  
--bool SctpTransport::trySendMessage(message_ptr message) {
-+bool SctpTransport::trySendMessage(message_ptr message, size_t &offset) {
+-bool SctpTransport::trySendMessage(const message_ptr &message) {
++bool SctpTransport::trySendMessage(const message_ptr &message, size_t &offset) {
  	// Requires mSendMutex to be locked
  	if (state() != State::Connected)
  		return false;
@@ -91,7 +91,7 @@ index 552ee94..d4cc539 100644
  	uint32_t ppid;
  	switch (message->type) {
  	case Message::String:
-@@ -613,6 +652,8 @@ bool SctpTransport::trySendMessage(message_ptr message) {
+@@ -615,6 +651,8 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
  		ppid = PPID_CONTROL;
  		break;
  	case Message::Reset:
@@ -100,7 +100,7 @@ index 552ee94..d4cc539 100644
  		sendReset(uint16_t(message->stream));
  		return true;
  	default:
-@@ -620,7 +661,7 @@ bool SctpTransport::trySendMessage(message_ptr message) {
+@@ -622,7 +660,7 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
  		return true;
  	}
  
@@ -109,7 +109,7 @@ index 552ee94..d4cc539 100644
  
  	// TODO: Implement SCTP ndata specification draft when supported everywhere
  	// See https://datatracker.ietf.org/doc/html/draft-ietf-tsvwg-sctp-ndata-08
-@@ -633,7 +674,10 @@ bool SctpTransport::trySendMessage(message_ptr message) {
+@@ -635,7 +673,10 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
  	spa.sendv_flags |= SCTP_SEND_SNDINFO_VALID;
  	spa.sendv_sndinfo.snd_sid = uint16_t(message->stream);
  	spa.sendv_sndinfo.snd_ppid = htonl(ppid);
@@ -121,7 +121,7 @@ index 552ee94..d4cc539 100644
  
  	// set prinfo
  	spa.sendv_flags |= SCTP_SEND_PRINFO_VALID;
-@@ -671,15 +715,18 @@ bool SctpTransport::trySendMessage(message_ptr message) {
+@@ -673,15 +714,18 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
  
  	ssize_t ret;
  	if (!message->empty()) {
@@ -143,7 +143,7 @@ index 552ee94..d4cc539 100644
  			PLOG_VERBOSE << "SCTP sending not possible";
  			return false;
  		}
-@@ -688,6 +735,26 @@ bool SctpTransport::trySendMessage(message_ptr message) {
+@@ -690,6 +734,26 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
  		throw std::runtime_error("Sending failed, errno=" + std::to_string(errno));
  	}
  
@@ -171,15 +171,15 @@ index 552ee94..d4cc539 100644
  	if (message->type == Message::Binary || message->type == Message::String)
  		mBytesSent += message->size();
 diff --git a/src/impl/sctptransport.hpp b/src/impl/sctptransport.hpp
-index 769b505..3614ee8 100644
+index 38f8a52..0c23368 100644
 --- a/src/impl/sctptransport.hpp
 +++ b/src/impl/sctptransport.hpp
 @@ -85,7 +85,7 @@ private:
  	void enqueueRecv();
  	void enqueueFlush();
  	bool trySendQueue();
--	bool trySendMessage(message_ptr message);
-+	bool trySendMessage(message_ptr message, size_t &offset);
+-	bool trySendMessage(const message_ptr &message);
++	bool trySendMessage(const message_ptr &message, size_t &offset);
  	void updateBufferedAmount(uint16_t streamId, ptrdiff_t delta);
  	void triggerBufferedAmount(uint16_t streamId, size_t amount);
  	void sendReset(uint16_t streamId);

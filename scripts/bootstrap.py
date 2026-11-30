@@ -25,7 +25,8 @@ from pathlib import Path
 
 
 class Bootstrapper:
-    LIBDATACHANNEL_TAG = "v0.24.8"
+    LIBDATACHANNEL_TAG = "v0.25.0"
+    LIBDATACHANNEL_COMMIT = "af4d275e6a61ba3da7ed83dec8d2edb63f51a2bc"
 
     # vcpkg commit immediately before it upgraded Nettle to 4.0 and delisted
     # shiftmedia-libgnutls. The checked-in overlay requires Nettle 3.10.
@@ -151,6 +152,15 @@ class Bootstrapper:
         if destination.exists():
             if not (destination / ".git").exists():
                 raise RuntimeError(f"Destination exists but is not a git checkout: {destination}")
+            currentCommit = subprocess.check_output(
+                ["git", "-C", str(destination), "rev-parse", "HEAD"], text=True,
+            ).strip()
+            if currentCommit != self.LIBDATACHANNEL_COMMIT:
+                raise RuntimeError(
+                    f"Existing dependency checkout {destination} is not {tag}; "
+                    "move it aside and run bootstrap again"
+                )
+
             print(f"Using existing dependency checkout: {destination}")
             return
 

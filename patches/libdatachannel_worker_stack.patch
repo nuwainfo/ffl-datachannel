@@ -1,34 +1,8 @@
---- a/src/impl/threadpool.hpp
-+++ b/src/impl/threadpool.hpp
-@@ -24,6 +24,12 @@
- #include <stdexcept>
- #include <thread>
- #include <vector>
-+
-+#ifdef _WIN32
-+#include <cstdint>
-+#else
-+#include <pthread.h>
-+#endif
- 
- namespace rtc::impl {
- 
-@@ -65,7 +71,11 @@
- 
- 	std::function<void()> dequeue(); // returns null function if joining
- 
--	std::vector<std::thread> mWorkers;
-+#ifdef _WIN32
-+	std::vector<uintptr_t> mWorkers;
-+#else
-+	std::vector<pthread_t> mWorkers;
-+#endif
- 	std::atomic<int> mBusyWorkers = 0;
- 	std::atomic<bool> mJoining = false;
- 
+diff --git a/src/impl/threadpool.cpp b/src/impl/threadpool.cpp
+index 4786172..0471e48 100644
 --- a/src/impl/threadpool.cpp
 +++ b/src/impl/threadpool.cpp
-@@ -9,7 +9,32 @@
+@@ -9,8 +9,33 @@
  #include "threadpool.hpp"
  #include "utils.hpp"
  
@@ -41,7 +15,7 @@
 +#endif
 +
  namespace rtc::impl {
-+
+ 
 +namespace {
 +constexpr size_t WorkerStackSize = 1024 * 1024;
 +
@@ -58,10 +32,11 @@
 +#endif
 +}
 +} // namespace
- 
++
  ThreadPool &ThreadPool::Instance() {
- 	static ThreadPool *instance = new ThreadPool;
-@@ -27,8 +52,43 @@
+ 	static auto *instance = new ThreadPool;
+ 	return *instance;
+@@ -27,8 +52,43 @@ int ThreadPool::count() const {
  
  void ThreadPool::spawn(int count) {
  	std::unique_lock lock(mWorkersMutex);
@@ -107,7 +82,7 @@
  }
  
  void ThreadPool::join() {
-@@ -40,8 +100,19 @@
+@@ -40,8 +100,19 @@ void ThreadPool::join() {
  	}
  
  	std::unique_lock lock(mWorkersMutex);
@@ -128,4 +103,34 @@
 +	}
  
  	mWorkers.clear();
+ 
+diff --git a/src/impl/threadpool.hpp b/src/impl/threadpool.hpp
+index 1cc2073..d96ba7a 100644
+--- a/src/impl/threadpool.hpp
++++ b/src/impl/threadpool.hpp
+@@ -25,6 +25,12 @@
+ #include <thread>
+ #include <vector>
+ 
++#ifdef _WIN32
++#include <cstdint>
++#else
++#include <pthread.h>
++#endif
++
+ namespace rtc::impl {
+ 
+ template <class F, class... Args>
+@@ -65,7 +71,11 @@ private:
+ 
+ 	std::function<void()> dequeue(); // returns null function if joining
+ 
+-	std::vector<std::thread> mWorkers;
++#ifdef _WIN32
++	std::vector<uintptr_t> mWorkers;
++#else
++	std::vector<pthread_t> mWorkers;
++#endif
+ 	std::atomic<int> mBusyWorkers = 0;
+ 	std::atomic<bool> mJoining = false;
  
